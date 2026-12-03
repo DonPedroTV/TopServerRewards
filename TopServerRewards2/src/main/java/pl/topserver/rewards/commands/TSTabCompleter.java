@@ -22,6 +22,7 @@ public class TSTabCompleter implements TabCompleter {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> completions = new ArrayList<>();
         String claimSub = plugin.getConfig().getString("commands.claim-sub", "odbierz");
+        completions.add(claimSub);
 
         if (sender.hasPermission("topserver.admin")) {
             completions.add("reload");
