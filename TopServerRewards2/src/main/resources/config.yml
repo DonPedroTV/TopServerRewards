@@ -8,6 +8,9 @@ api-url: "https://topserver.pl/api_rewards.php"
 # ZMIEŃ TO NA IP TWOJEGO SERWERA!
 server-ip: "twoj.serwer.pl"
 
+# Klucz API. Nie wpisuj recznie: uzyj /ts klucz. Nie udostepniaj go.
+api-key: ""
+
 # ════════════════════════════════════════════════════════════════
 #  SPRAWDZANIE AKTUALIZACJI
 # ════════════════════════════════════════════════════════════════
@@ -63,6 +66,8 @@ messages:
 
   config-error:     "&cBłąd konfiguracji serwera!"
   config-error-hint: "&ePowiadom admina aby ustawił 'server-ip' w config.yml"
+
+  no-api-key:       "&cBrak klucza API! &7Skontaktuj się z administratorem serwera, aby wpisał &f/ts klucz"
 
   checking:         "&eSprawdzam nagrody..."
 

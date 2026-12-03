@@ -4,14 +4,21 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.command.Command;
+import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.ServerListPingEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.lang.reflect.Field;
+
 import org.bstats.bukkit.Metrics;
 
+import pl.topserver.rewards.commands.DynamicCommand;
 import pl.topserver.rewards.commands.ReloadCommand;
 import pl.topserver.rewards.commands.TSTabCompleter;
 import pl.topserver.rewards.updater.ConfigUpdater;
@@ -23,21 +30,31 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
 
-public class TopServerRewards extends JavaPlugin {
+public class TopServerRewards extends JavaPlugin implements Listener {
 
     private String apiUrl;
     private String serverIp;
+    private String mainCommandName;
     private Map<UUID, Long> cooldowns = new HashMap<>();
     private ReloadCommand reloadCommand;
     private UpdateChecker updateChecker;
     private static final long COOLDOWN_TIME = 5000;
+    private static final String API_URL = "https://topserver.pl/api_rewards.php";
+    private static final long PROOF_TIME_NANOS = 180_000_000_000L;
+    private volatile String apiKey;
+    private volatile String proof;
+    private volatile long proofUntil;
+    private String pendingKey;
+    private boolean activating;
 
     @Override
     public void onEnable() {
@@ -53,11 +70,8 @@ public class TopServerRewards extends JavaPlugin {
 
         reloadCommand = new ReloadCommand(this);
 
-        PluginCommand tsCmd = getCommand("ts");
-        if (tsCmd != null) {
-            tsCmd.setExecutor(this);
-            tsCmd.setTabCompleter(new TSTabCompleter(this));
-        }
+        registerCommands();
+        Bukkit.getPluginManager().registerEvents(this, this);
 
         // Sprawdzanie aktualizacji
         updateChecker = new UpdateChecker(this);
@@ -74,14 +88,56 @@ public class TopServerRewards extends JavaPlugin {
             getLogger().warning("========================================");
         }
 
+        if (apiKey.isEmpty()) {
+            getLogger().warning("Brak klucza API! Wpisz /ts klucz, aby go wygenerowac.");
+        }
+
         if (!getConfig().getBoolean("rewards.enabled", true)) {
             getLogger().warning("Nagrody sa WYLACZONE w config.yml!");
         }
     }
 
     private void loadConfigValues() {
-        apiUrl = getConfig().getString("api-url", "https://topserver.pl/api_rewards.php");
+        apiUrl = getConfig().getString("api-url", API_URL);
+        apiKey = getConfig().getString("api-key");
         serverIp = getConfig().getString("server-ip", "");
+        mainCommandName = getConfig().getString("commands.main", "ts");
+    }
+
+    private void registerCommands() {
+        TSTabCompleter tabCompleter = new TSTabCompleter(this);
+
+        // Zawsze rejestruj komendę "ts" z plugin.yml (fallback / aliasy)
+        PluginCommand tsCmd = getCommand("ts");
+        if (tsCmd != null) {
+            tsCmd.setExecutor(this);
+            tsCmd.setTabCompleter(tabCompleter);
+        }
+
+        // Jeśli admin ustawił inną nazwę komendy, zarejestruj ją dynamicznie
+        if (!mainCommandName.equalsIgnoreCase("ts")) {
+            try {
+                Field commandMapField = Bukkit.getServer().getClass().getDeclaredField("commandMap");
+                commandMapField.setAccessible(true);
+                CommandMap commandMap = (CommandMap) commandMapField.get(Bukkit.getServer());
+
+                // Jeśli taka komenda już jest zarejestrowana przez inny plugin, nie nadpisujemy
+                Command existing = commandMap.getCommand(mainCommandName);
+                if (existing == null) {
+                    DynamicCommand dynCmd = new DynamicCommand(mainCommandName, this, tabCompleter);
+                    commandMap.register(getDescription().getName().toLowerCase(), dynCmd);
+                    getLogger().info("Zarejestrowano dodatkowa komende: /" + mainCommandName);
+                } else if (existing instanceof DynamicCommand dynExisting) {
+                    // Nasza własna z poprzedniej rejestracji — zaktualizuj
+                    dynExisting.setExecutor(this);
+                    dynExisting.setTabCompleter(tabCompleter);
+                } else {
+                    getLogger().warning("Komenda /" + mainCommandName + " jest juz zajeta przez inny plugin!");
+                }
+            } catch (Exception e) {
+                getLogger().severe("Nie udalo sie dynamicznie zarejestrowac komendy /" + mainCommandName + ": " + e.getMessage());
+            }
+        }
     }
 
     /**
@@ -91,6 +147,7 @@ public class TopServerRewards extends JavaPlugin {
     public void reloadPluginConfig() {
         reloadConfig();
         loadConfigValues();
+        registerCommands();
         getLogger().info("Konfiguracja zostala przeladowana.");
     }
 
@@ -100,6 +157,77 @@ public class TopServerRewards extends JavaPlugin {
             updateChecker.stop();
         }
         getLogger().info("TopServerRewards zostal wylaczony!");
+    }
+
+    @EventHandler
+    public void onPing(ServerListPingEvent event) {
+        String code = proof;
+        if (code != null && System.nanoTime() < proofUntil)
+            event.setMotd(code);
+    }
+
+    private void generateKey(CommandSender sender) {
+        if (pendingKey == null) {
+            byte[] bytes = new byte[32];
+            new SecureRandom().nextBytes(bytes);
+            pendingKey = HexFormat.of().formatHex(bytes);
+        }
+        activateKey(sender, pendingKey);
+    }
+
+    private void activateKey(CommandSender sender, String key) {
+        if (activating) {
+            sender.sendMessage(ChatColor.RED + "Aktywacja juz trwa.");
+            return;
+        }
+        if (serverIp.isEmpty() || !key.matches("[a-f0-9]{64}")) {
+            sender.sendMessage(ChatColor.RED + "Ustaw server-ip w config.yml i wpisz /ts klucz.");
+            return;
+        }
+
+        activating = true;
+        sender.sendMessage(ChatColor.YELLOW + "Sprawdzam serwer. Kod TS zastapi MOTD na maksymalnie 3 minuty.");
+
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            String error = requestActivation(key);
+            Bukkit.getScheduler().runTask(this, () -> {
+                activating = false;
+                if (error != null) {
+                    sender.sendMessage(ChatColor.RED + "Aktywacja nieudana: " + error + " Ponow za chwile.");
+                    return;
+                }
+                proof = null;
+                pendingKey = null;
+                reloadConfig();
+                getConfig().set("api-key", key);
+                saveConfig();
+                loadConfigValues();
+                sender.sendMessage(ChatColor.GREEN + "Klucz aktywny i zapisany w config.yml.");
+            });
+        });
+    }
+
+    private String requestActivation(String key) {
+        try {
+            JSONObject challenge = makeApiRequest("challenge", "Admin", null, key);
+            if (challenge == null)
+                return "Brak odpowiedzi API.";
+            if (!(challenge.get("proof") instanceof String code) || !code.matches("TS-[a-f0-9]{32}"))
+                return String.valueOf(challenge.get("error"));
+
+            proofUntil = System.nanoTime() + PROOF_TIME_NANOS;
+            proof = code;
+
+            JSONObject activation = makeApiRequest("activate", "Admin", null, key);
+            if (activation == null)
+                return "Brak odpowiedzi API.";
+            if (!Boolean.TRUE.equals(activation.get("active")))
+                return String.valueOf(activation.get("error"));
+            return null;
+        } catch (Exception e) {
+            getLogger().severe("Blad aktywacji klucza: " + e.getMessage());
+            return "Blad polaczenia.";
+        }
     }
 
     private String msg(String path) {
@@ -126,11 +254,25 @@ public class TopServerRewards extends JavaPlugin {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!command.getName().equalsIgnoreCase("ts"))
-            return false;
+        // Executor jest rejestrowany tylko dla naszych komend, więc nie filtrujemy po nazwie.
 
         if (args.length > 0 && args[0].equalsIgnoreCase("reload")) {
             reloadCommand.execute(sender);
+            return true;
+        }
+
+        if (args.length > 0 && (args[0].equalsIgnoreCase("klucz") || args[0].equalsIgnoreCase("aktywuj"))) {
+            if (!sender.isOp()) {
+                sender.sendMessage(ChatColor.RED + "Komenda tylko dla operatora.");
+                return true;
+            }
+            if (args[0].equalsIgnoreCase("klucz")) {
+                generateKey(sender);
+            } else {
+                reloadConfig();
+                loadConfigValues();
+                activateKey(sender, apiKey);
+            }
             return true;
         }
 
@@ -193,13 +335,18 @@ public class TopServerRewards extends JavaPlugin {
             return;
         }
 
+        if (apiKey.isEmpty()) {
+            send(player, "messages.no-api-key");
+            return;
+        }
+
         send(player, "messages.checking");
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
                 String playerName = player.getName();
 
-                JSONObject checkResponse = makeApiRequest("check", playerName, null);
+                JSONObject checkResponse = makeApiRequest("check", playerName, null, apiKey);
                 if (checkResponse == null) {
                     send(player, "messages.api-error");
                     send(player, "messages.api-error-hint");
@@ -226,7 +373,7 @@ public class TopServerRewards extends JavaPlugin {
                 long voteId = ((Number) checkResponse.get("vote_id")).longValue();
                 String serverName = (String) checkResponse.get("server_name");
 
-                JSONObject claimResponse = makeApiRequest("claim", playerName, voteId);
+                JSONObject claimResponse = makeApiRequest("claim", playerName, voteId, apiKey);
                 if (claimResponse == null) {
                     send(player, "messages.claim-error");
                     return;
@@ -293,7 +440,10 @@ public class TopServerRewards extends JavaPlugin {
         }
     }
 
-    private JSONObject makeApiRequest(String action, String playerName, Long voteId) throws Exception {
+    private JSONObject makeApiRequest(String action, String playerName, Long voteId, String key) throws Exception {
+        if (!apiUrl.equals(API_URL))
+            throw new IllegalStateException("Niepoprawny api-url, ustaw " + API_URL);
+
         StringBuilder urlBuilder = new StringBuilder(apiUrl);
         urlBuilder.append("?action=").append(action);
         urlBuilder.append("&nick=").append(URLEncoder.encode(playerName, StandardCharsets.UTF_8.toString()));
@@ -303,10 +453,12 @@ public class TopServerRewards extends JavaPlugin {
 
         URL url = new URL(urlBuilder.toString());
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("GET");
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod(action.equals("check") ? "GET" : "POST");
+        conn.setRequestProperty("X-TopServer-Key", key);
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
-        conn.setRequestProperty("User-Agent", "TopServerRewards/2.0");
+        conn.setRequestProperty("User-Agent", "TopServerRewards/" + getDescription().getVersion());
 
         if (conn.getResponseCode() == 200) {
             BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()));
