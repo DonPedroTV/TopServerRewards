@@ -8,9 +8,6 @@ import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.Listener;
-import org.bukkit.event.server.ServerListPingEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -25,21 +22,24 @@ import pl.topserver.rewards.updater.ConfigUpdater;
 import pl.topserver.rewards.updater.UpdateChecker;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
-import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
 
-public class TopServerRewards extends JavaPlugin implements Listener {
+public class TopServerRewards extends JavaPlugin {
 
     private String apiUrl;
     private String serverIp;
@@ -48,14 +48,6 @@ public class TopServerRewards extends JavaPlugin implements Listener {
     private ReloadCommand reloadCommand;
     private UpdateChecker updateChecker;
     private static final long COOLDOWN_TIME = 5000;
-    private static final String API_URL = "https://topserver.pl/api_rewards.php";
-    private static final long PROOF_TIME_NANOS = 180_000_000_000L;
-    private volatile String apiKey;
-    private volatile String proof;
-    private volatile long proofUntil;
-    private String pendingKey;
-    private boolean activating;
-
     @Override
     public void onEnable() {
         saveDefaultConfig();
@@ -71,7 +63,6 @@ public class TopServerRewards extends JavaPlugin implements Listener {
         reloadCommand = new ReloadCommand(this);
 
         registerCommands();
-        Bukkit.getPluginManager().registerEvents(this, this);
 
         // Sprawdzanie aktualizacji
         updateChecker = new UpdateChecker(this);
@@ -88,18 +79,13 @@ public class TopServerRewards extends JavaPlugin implements Listener {
             getLogger().warning("========================================");
         }
 
-        if (apiKey.isEmpty()) {
-            getLogger().warning("Brak klucza API! Wpisz /ts klucz, aby go wygenerowac.");
-        }
-
         if (!getConfig().getBoolean("rewards.enabled", true)) {
             getLogger().warning("Nagrody sa WYLACZONE w config.yml!");
         }
     }
 
     private void loadConfigValues() {
-        apiUrl = getConfig().getString("api-url", API_URL);
-        apiKey = getConfig().getString("api-key");
+        apiUrl = getConfig().getString("api-url", "https://topserver.pl/api_rewards.php");
         serverIp = getConfig().getString("server-ip", "");
         mainCommandName = getConfig().getString("commands.main", "ts");
     }
@@ -159,77 +145,6 @@ public class TopServerRewards extends JavaPlugin implements Listener {
         getLogger().info("TopServerRewards zostal wylaczony!");
     }
 
-    @EventHandler
-    public void onPing(ServerListPingEvent event) {
-        String code = proof;
-        if (code != null && System.nanoTime() < proofUntil)
-            event.setMotd(code);
-    }
-
-    private void generateKey(CommandSender sender) {
-        if (pendingKey == null) {
-            byte[] bytes = new byte[32];
-            new SecureRandom().nextBytes(bytes);
-            pendingKey = HexFormat.of().formatHex(bytes);
-        }
-        activateKey(sender, pendingKey);
-    }
-
-    private void activateKey(CommandSender sender, String key) {
-        if (activating) {
-            sender.sendMessage(ChatColor.RED + "Aktywacja juz trwa.");
-            return;
-        }
-        if (serverIp.isEmpty() || !key.matches("[a-f0-9]{64}")) {
-            sender.sendMessage(ChatColor.RED + "Ustaw server-ip w config.yml i wpisz /ts klucz.");
-            return;
-        }
-
-        activating = true;
-        sender.sendMessage(ChatColor.YELLOW + "Sprawdzam serwer. Kod TS zastapi MOTD na maksymalnie 3 minuty.");
-
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            String error = requestActivation(key);
-            Bukkit.getScheduler().runTask(this, () -> {
-                activating = false;
-                if (error != null) {
-                    sender.sendMessage(ChatColor.RED + "Aktywacja nieudana: " + error + " Ponow za chwile.");
-                    return;
-                }
-                proof = null;
-                pendingKey = null;
-                reloadConfig();
-                getConfig().set("api-key", key);
-                saveConfig();
-                loadConfigValues();
-                sender.sendMessage(ChatColor.GREEN + "Klucz aktywny i zapisany w config.yml.");
-            });
-        });
-    }
-
-    private String requestActivation(String key) {
-        try {
-            JSONObject challenge = makeApiRequest("challenge", "Admin", null, key);
-            if (challenge == null)
-                return "Brak odpowiedzi API.";
-            if (!(challenge.get("proof") instanceof String code) || !code.matches("TS-[a-f0-9]{32}"))
-                return String.valueOf(challenge.get("error"));
-
-            proofUntil = System.nanoTime() + PROOF_TIME_NANOS;
-            proof = code;
-
-            JSONObject activation = makeApiRequest("activate", "Admin", null, key);
-            if (activation == null)
-                return "Brak odpowiedzi API.";
-            if (!Boolean.TRUE.equals(activation.get("active")))
-                return String.valueOf(activation.get("error"));
-            return null;
-        } catch (Exception e) {
-            getLogger().severe("Blad aktywacji klucza: " + e.getMessage());
-            return "Blad polaczenia.";
-        }
-    }
-
     private String msg(String path) {
         String raw = getConfig().getString(path, "");
         if (raw == null || raw.isEmpty() || raw.equalsIgnoreCase("false"))
@@ -258,21 +173,6 @@ public class TopServerRewards extends JavaPlugin implements Listener {
 
         if (args.length > 0 && args[0].equalsIgnoreCase("reload")) {
             reloadCommand.execute(sender);
-            return true;
-        }
-
-        if (args.length > 0 && (args[0].equalsIgnoreCase("klucz") || args[0].equalsIgnoreCase("aktywuj"))) {
-            if (!sender.isOp()) {
-                sender.sendMessage(ChatColor.RED + "Komenda tylko dla operatora.");
-                return true;
-            }
-            if (args[0].equalsIgnoreCase("klucz")) {
-                generateKey(sender);
-            } else {
-                reloadConfig();
-                loadConfigValues();
-                activateKey(sender, apiKey);
-            }
             return true;
         }
 
@@ -335,94 +235,99 @@ public class TopServerRewards extends JavaPlugin implements Listener {
             return;
         }
 
-        if (apiKey.isEmpty()) {
-            send(player, "messages.no-api-key");
-            return;
-        }
-
         send(player, "messages.checking");
+
+        String playerName = player.getName();
+        String server = serverIp;
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                String playerName = player.getName();
-
-                JSONObject checkResponse = makeApiRequest("check", playerName, null, apiKey);
-                if (checkResponse == null) {
+                JSONObject response = checkVote(playerName, server);
+                Bukkit.getScheduler().runTask(this, () -> acceptVote(player, server, response));
+            } catch (Exception e) {
+                getLogger().severe("Blad sprawdzania glosu gracza " + playerName + ": " + e);
+                Bukkit.getScheduler().runTask(this, () -> {
                     send(player, "messages.api-error");
                     send(player, "messages.api-error-hint");
-                    return;
-                }
-
-                boolean success = (boolean) checkResponse.get("success");
-                if (!success) {
-                    String error = (String) checkResponse.getOrDefault("error", "Nieznany blad");
-                    send(player, "messages.api-fail", "{error}", error);
-                    return;
-                }
-
-                boolean hasReward = (boolean) checkResponse.getOrDefault("has_reward", false);
-                if (!hasReward) {
-                    String apiMessage = (String) checkResponse.getOrDefault("message", "");
-                    String noRewardMsg = msg("messages.no-reward");
-                    if (noRewardMsg != null)
-                        player.sendMessage(noRewardMsg.replace("{api_message}", apiMessage));
-                    send(player, "messages.no-reward-hint");
-                    return;
-                }
-
-                long voteId = ((Number) checkResponse.get("vote_id")).longValue();
-                String serverName = (String) checkResponse.get("server_name");
-
-                JSONObject claimResponse = makeApiRequest("claim", playerName, voteId, apiKey);
-                if (claimResponse == null) {
-                    send(player, "messages.claim-error");
-                    return;
-                }
-
-                boolean claimSuccess = (boolean) claimResponse.get("success");
-
-                if (claimSuccess) {
-                    Bukkit.getScheduler().runTask(this, () -> {
-                        giveRewards(player);
-
-                        send(player, "messages.claimed.line-top");
-                        send(player, "messages.claimed.success");
-                        send(player, "messages.claimed.server", "{server}", serverName);
-                        send(player, "messages.claimed.thanks");
-                        send(player, "messages.claimed.line-bottom");
-
-                        if (getConfig().getBoolean("rewards.broadcast", true)) {
-                            String broadcastMsg = msg("messages.broadcast");
-                            if (broadcastMsg != null)
-                                Bukkit.broadcastMessage(broadcastMsg.replace("{player}", player.getName()));
-                        }
-                    });
-                } else {
-                    String error = (String) claimResponse.getOrDefault("error", "Nieznany blad");
-                    send(player, "messages.claim-fail", "{error}", error);
-                }
-
-            } catch (Exception e) {
-                send(player, "messages.unexpected-error");
-                getLogger().severe("Blad podczas odbierania nagrody dla " + player.getName() + ": " + e.getMessage());
-                e.printStackTrace();
+                });
             }
         });
     }
 
-    private void giveRewards(Player player) {
+    private void acceptVote(Player player, String server, JSONObject response) {
+        if (!player.isOnline())
+            return;
+
+        if (!(response.get("voted") instanceof Boolean voted)) {
+            getLogger().severe("Nieoczekiwana odpowiedz API: " + response);
+            send(player, "messages.api-error");
+            return;
+        }
+        if (!voted) {
+            send(player, "messages.no-vote");
+            return;
+        }
+        if (!(response.get("vote_id") instanceof Long voteId)) {
+            getLogger().severe("Nieoczekiwana odpowiedz API: " + response);
+            send(player, "messages.api-error");
+            return;
+        }
         if (!getConfig().getBoolean("rewards.enabled", true)) {
             send(player, "messages.rewards-disabled");
             return;
         }
 
+        try {
+            if (Boolean.TRUE.equals(response.get("previously_claimed"))
+                    || !saveReceipt(server, player.getName(), voteId)) {
+                send(player, "messages.already-claimed");
+                return;
+            }
+        } catch (IOException | NumberFormatException e) {
+            getLogger().severe("Blad zapisu odbioru nagrody gracza " + player.getName() + ": " + e);
+            send(player, "messages.unexpected-error");
+            return;
+        }
+
+        giveRewards(player);
+
+        send(player, "messages.claimed.line-top");
+        send(player, "messages.claimed.success");
+        send(player, "messages.claimed.server", "{server}", server);
+        send(player, "messages.claimed.thanks");
+        send(player, "messages.claimed.line-bottom");
+
+        if (getConfig().getBoolean("rewards.broadcast", true)) {
+            String broadcastMsg = msg("messages.broadcast");
+            if (broadcastMsg != null)
+                Bukkit.broadcastMessage(broadcastMsg.replace("{player}", player.getName()));
+        }
+    }
+
+    private boolean saveReceipt(String server, String playerName, long voteId) throws IOException {
+        String id = (server + "/" + playerName).toLowerCase(Locale.ROOT);
+        Path directory = getDataFolder().toPath().resolve("receipts");
+        Path receipt = directory.resolve(UUID.nameUUIDFromBytes(id.getBytes(StandardCharsets.UTF_8)).toString());
+
+        if (Files.exists(receipt) && Long.parseLong(Files.readString(receipt)) >= voteId)
+            return false;
+
+        Files.createDirectories(directory);
+        Path temp = receipt.resolveSibling(receipt.getFileName() + ".tmp");
+        Files.writeString(temp, Long.toString(voteId));
+        Files.move(temp, receipt, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        return true;
+    }
+
+    private void giveRewards(Player player) {
         if (getConfig().getBoolean("rewards.items.enabled", true)) {
             for (String itemString : getConfig().getStringList("rewards.items.list")) {
                 try {
                     String[] parts = itemString.split(":");
                     Material material = Material.valueOf(parts[0]);
                     int amount = parts.length > 1 ? Integer.parseInt(parts[1]) : 1;
-                    player.getInventory().addItem(new ItemStack(material, amount));
+                    player.getInventory().addItem(new ItemStack(material, amount)).values()
+                            .forEach(rest -> player.getWorld().dropItem(player.getLocation(), rest));
                 } catch (Exception e) {
                     getLogger().warning("Nieprawidlowy item: " + itemString);
                 }
@@ -440,36 +345,20 @@ public class TopServerRewards extends JavaPlugin implements Listener {
         }
     }
 
-    private JSONObject makeApiRequest(String action, String playerName, Long voteId, String key) throws Exception {
-        if (!apiUrl.equals(API_URL))
-            throw new IllegalStateException("Niepoprawny api-url, ustaw " + API_URL);
-
-        StringBuilder urlBuilder = new StringBuilder(apiUrl);
-        urlBuilder.append("?action=").append(action);
-        urlBuilder.append("&nick=").append(URLEncoder.encode(playerName, StandardCharsets.UTF_8.toString()));
-        urlBuilder.append("&server_ip=").append(URLEncoder.encode(serverIp, StandardCharsets.UTF_8.toString()));
-        if (voteId != null)
-            urlBuilder.append("&vote_id=").append(voteId);
-
-        URL url = new URL(urlBuilder.toString());
+    private JSONObject checkVote(String playerName, String server) throws Exception {
+        URL url = new URL(apiUrl + "?action=check&nick=" + URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                + "&server_ip=" + URLEncoder.encode(server, StandardCharsets.UTF_8));
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setRequestMethod(action.equals("check") ? "GET" : "POST");
-        conn.setRequestProperty("X-TopServer-Key", key);
         conn.setConnectTimeout(5000);
-        conn.setReadTimeout(5000);
+        conn.setReadTimeout(20000);
         conn.setRequestProperty("User-Agent", "TopServerRewards/" + getDescription().getVersion());
 
-        if (conn.getResponseCode() == 200) {
-            BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-            StringBuilder response = new StringBuilder();
-            String line;
-            while ((line = in.readLine()) != null)
-                response.append(line);
-            in.close();
-            return (JSONObject) new JSONParser().parse(response.toString());
-        }
+        if (conn.getResponseCode() != 200)
+            throw new IOException("HTTP " + conn.getResponseCode());
 
-        return null;
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+            return (JSONObject) new JSONParser().parse(in);
+        }
     }
 }

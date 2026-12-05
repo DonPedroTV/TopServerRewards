@@ -8,9 +8,6 @@ api-url: "https://topserver.pl/api_rewards.php"
 # ZMIEŃ TO NA IP TWOJEGO SERWERA!
 server-ip: "twoj.serwer.pl"
 
-# Klucz API. Nie wpisuj recznie: uzyj /ts klucz. Nie udostepniaj go.
-api-key: ""
-
 # ════════════════════════════════════════════════════════════════
 #  SPRAWDZANIE AKTUALIZACJI
 # ════════════════════════════════════════════════════════════════
@@ -43,11 +40,9 @@ commands:
 #  Placeholdery:
 #    {command}     - pełna komenda np. /ts odbierz
 #    {seconds}     - sekundy cooldownu
-#    {error}       - treść błędu z API
 #    {server}      - nazwa serwera z API
 #    {player}      - nick gracza
 #    {amount}      - kwota pieniędzy
-#    {api_message} - wiadomość z API (tylko w no-reward)
 # ════════════════════════════════════════════════════════════════
 
 messages:
@@ -67,20 +62,13 @@ messages:
   config-error:     "&cBłąd konfiguracji serwera!"
   config-error-hint: "&ePowiadom admina aby ustawił 'server-ip' w config.yml"
 
-  no-api-key:       "&cBrak klucza API! &7Skontaktuj się z administratorem serwera, aby wpisał &f/ts klucz"
-
   checking:         "&eSprawdzam nagrody..."
 
   api-error:        "&cBłąd połączenia z API TopServer.pl!"
   api-error-hint:   "&7Sprawdź połączenie internetowe serwera"
 
-  api-fail:         "&cBłąd: &7{error}"
-
-  no-reward:        "&e{api_message}"
-  no-reward-hint:   false
-
-  claim-error:      "&cBłąd podczas odbierania nagrody!"
-  claim-fail:       "&cBłąd: &7{error}"
+  no-vote:          "&eBrak głosu z ostatnich 24 godzin."
+  already-claimed:  "&eNagroda za ten głos została już odebrana."
 
   unexpected-error: "&cWystąpił nieoczekiwany błąd. Spróbuj ponownie."
 

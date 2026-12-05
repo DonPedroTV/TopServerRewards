@@ -25,7 +25,6 @@ Plugin do automatycznego nagradzania graczy za głosowanie na serwer na **[TopSe
 3. Zrestartuj serwer
 4. Edytuj `plugins/TopServerRewards/config.yml` — ustaw **`server-ip`** na adres IP swojego serwera (taki jak na TopServer.pl)
 5. Przeładuj konfig: `/ts reload`
-6. Jako OP (lub z konsoli) wpisz `/ts klucz`. Plugin wygeneruje klucz API, aktywuje go (na chwilę podmieniając MOTD) i zapisze w `config.yml`
 
 ## 🔧 Komendy
 
@@ -33,8 +32,6 @@ Plugin do automatycznego nagradzania graczy za głosowanie na serwer na **[TopSe
 |---------|------|-------------|
 | `/ts` | Wyświetla pomoc | — |
 | `/ts odbierz` | Odbiera nagrodę za głos | `topserver.claim` (domyślnie: wszyscy) |
-| `/ts klucz` | Generuje, aktywuje i zapisuje nowy klucz API (stary przestaje działać) | OP |
-| `/ts aktywuj` | Aktywuje klucz wklejony ręcznie do `api-key` | OP |
 | `/ts reload` | Przeładowuje konfigurację | `topserver.admin` (domyślnie: OP) |
 
 **Aliasy:** `/topserver`, `/tsreward`
@@ -76,9 +73,7 @@ Wszystkie wiadomości można dowolnie zmieniać w `config.yml`. Obsługiwane pla
 | `{command}` | Pełna komenda (np. `/ts odbierz`) |
 | `{server}` | Nazwa serwera z API |
 | `{seconds}` | Sekundy cooldownu |
-| `{error}` | Treść błędu |
 | `{amount}` | Kwota pieniędzy |
-| `{api_message}` | Wiadomość z API |
 
 > **Tip:** Aby wyłączyć konkretną wiadomość, ustaw jej wartość na `""` lub `false`.
 

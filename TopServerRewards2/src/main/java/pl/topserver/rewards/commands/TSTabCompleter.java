@@ -28,11 +28,6 @@ public class TSTabCompleter implements TabCompleter {
             completions.add("reload");
         }
 
-        if (sender.isOp()) {
-            completions.add("klucz");
-            completions.add("aktywuj");
-        }
-
         if (args.length == 0) {
             return completions;
         }
